@@ -1,25 +1,66 @@
-import asyncio
-import io
 import os
+import re
+import asyncio
+import tempfile
 from flask import Flask, request, send_file, jsonify
-from flask_cors import CORS
 import edge_tts
 
 app = Flask(__name__)
-CORS(app)
 
-DEFAULT_VOICE = "hi-IN-SwaraNeural"
+# आवाज़ों की लिस्ट
+VOICES = {
+    "swara": "hi-IN-SwaraNeural",      # आपकी पुरानी फीमेल आवाज़ (Default)
+    "neerja": "en-IN-NeerjaNeural",    # Hinglish के लिए
+    "madhur": "hi-IN-MadhurNeural",    # सामान्य मेल आवाज़
+    "scary": "hi-IN-MadhurNeural"      # डरावनी भारी मेल आवाज़
+}
 
-async def text_to_mp3(text, voice, rate="+0%", pitch="+0Hz"):
-    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-    audio_bytes = io.BytesIO()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio_bytes.write(chunk["data"])
-    audio_bytes.seek(0)
-    return audio_bytes
+# आम Hinglish शब्दों को सही हिंदी उच्चारण देने के लिए मैपिंग
+HINGLISH_TO_HINDI = {
+    "kya": "क्या", "hai": "है", "hain": "हैं", "ho": "हो", "hoon": "हूँ",
+    "main": "मैं", "tum": "तुम", "aap": "आप", "kaise": "कैसे", "kaisi": "कैसी",
+    "kaun": "कौन", "kahan": "कहाँ", "kab": "कब", "kyun": "क्यों",
+    "nahi": "नहीं", "haan": "हाँ", "achha": "अच्छा", "theek": "ठीक",
+    "bhai": "भाई", "dost": "दोस्त", "dar": "डर", "bhoot": "भूत",
+    "raat": "रात", "andhera": "अंधेरा", "mar": "मर", "zinda": "ज़िंदा",
+    "sun": "सुन", "dekh": "देख", "bol": "बोल", "kar": "कर", "mat": "मत",
+    "mera": "मेरा", "meri": "मेरी", "tera": "तेरा", "teri": "तेरी",
+    "yahan": "यहाँ", "wahan": "वहाँ", "ab": "अब", "sab": "सब", "kuch": "कुछ"
+}
 
-@app.route("/", methods=["GET"])
+def fix_hinglish_for_hindi(text):
+    # अगर टेक्स्ट पहले से देवनागरी हिंदी में है, तो उसे वैसा ही रहने दें
+    if re.search(r'[\u0900-\u097F]', text):
+        return text
+    
+    words = text.split()
+    converted = []
+    for word in words:
+        clean_word = re.sub(r'[^\w]', '', word).lower()
+        if clean_word in HINGLISH_TO_HINDI:
+            # पंक्चुएशन (जैसे ?, !) को सुरक्षित रखते हुए शब्द बदलें
+            new_word = re.sub(re.escape(clean_word), HINGLISH_TO_HINDI[clean_word], word, flags=re.IGNORECASE)
+            converted.append(new_word)
+        else:
+            converted.append(word)
+    return " ".join(converted)
+
+async def generate_audio(text, voice_key, output_path):
+    voice_name = VOICES.get(voice_key, VOICES["swara"])
+    
+    # मेल और डरावनी आवाज़ के लिए Hinglish शब्दों को हिंदी में सुधारें
+    if voice_key in ["madhur", "scary"]:
+        text = fix_hinglish_for_hindi(text)
+    
+    # अगर 'scary' चुना गया है, तो पिच बहुत कम (-35Hz) और स्पीड धीमी (-20%) कर दें
+    if voice_key == "scary":
+        communicate = edge_tts.Communicate(text, voice_name, pitch="-35Hz", rate="-20%")
+    else:
+        communicate = edge_tts.Communicate(text, voice_name)
+        
+    await communicate.save(output_path)
+
+@app.route("/")
 def home():
     return jsonify({"status": "Anu Voice API is Live!"})
 
@@ -27,21 +68,23 @@ def home():
 def tts():
     if request.method == "POST":
         data = request.get_json(silent=True) or {}
-        text = data.get("text", "").strip()
-        voice = data.get("voice", DEFAULT_VOICE)
-        rate = data.get("rate", "+0%")
-        pitch = data.get("pitch", "+0Hz")
+        text = data.get("text")
+        voice = data.get("voice", "swara").lower()
     else:
-        text = request.args.get("text", "").strip()
-        voice = request.args.get("voice", DEFAULT_VOICE)
-        rate = request.args.get("rate", "+0%")
-        pitch = request.args.get("pitch", "+0Hz")
+        text = request.args.get("text")
+        voice = request.args.get("voice", "swara").lower()
 
     if not text:
         return jsonify({"error": "text is required"}), 400
 
-    audio_bytes = asyncio.run(text_to_mp3(text, voice, rate, pitch))
-    return send_file(audio_bytes, mimetype="audio/mpeg", download_name="voice.mp3")
+    temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+    temp_file.close()
+
+    try:
+        asyncio.run(generate_audio(text, voice, temp_file.name))
+        return send_file(temp_file.name, mimetype="audio/mpeg")
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
