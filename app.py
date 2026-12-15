@@ -29,7 +29,6 @@ HINGLISH_TO_HINDI = {
 }
 
 def fix_hinglish_for_hindi(text):
-    # अगर टेक्स्ट पहले से देवनागरी हिंदी में है, तो उसे वैसा ही रहने दें
     if re.search(r'[\u0900-\u097F]', text):
         return text
     
@@ -38,7 +37,6 @@ def fix_hinglish_for_hindi(text):
     for word in words:
         clean_word = re.sub(r'[^\w]', '', word).lower()
         if clean_word in HINGLISH_TO_HINDI:
-            # पंक्चुएशन (जैसे ?, !) को सुरक्षित रखते हुए शब्द बदलें
             new_word = re.sub(re.escape(clean_word), HINGLISH_TO_HINDI[clean_word], word, flags=re.IGNORECASE)
             converted.append(new_word)
         else:
@@ -48,17 +46,28 @@ def fix_hinglish_for_hindi(text):
 async def generate_audio(text, voice_key, output_path):
     voice_name = VOICES.get(voice_key, VOICES["swara"])
     
-    # मेल और डरावनी आवाज़ के लिए Hinglish शब्दों को हिंदी में सुधारें
+    # चेक करें कि क्या टेक्स्ट में हँसी जोड़नी है
+    add_laugh = False
+    if voice_key == "scary" and re.search(r'(\[laugh\]|haha+|हाहा+)', text, flags=re.IGNORECASE):
+        add_laugh = True
+        # टेक्स्ट से 'hahaha' या '[laugh]' हटा दें ताकि TTS उसे मुंह से न पढ़े
+        text = re.sub(r'(\[laugh\]|haha+|हाहा+)[!\.\s]*', '', text, flags=re.IGNORECASE).strip()
+
     if voice_key in ["madhur", "scary"]:
         text = fix_hinglish_for_hindi(text)
     
-    # अगर 'scary' चुना गया है, तो पिच बहुत कम (-35Hz) और स्पीड धीमी (-20%) कर दें
     if voice_key == "scary":
         communicate = edge_tts.Communicate(text, voice_name, pitch="-35Hz", rate="-20%")
     else:
         communicate = edge_tts.Communicate(text, voice_name)
         
     await communicate.save(output_path)
+
+    # अगर हँसी जोड़नी है और evil_laugh.mp3 मौजूद है, तो डायलॉग के आखिर में जोड़ दें
+    laugh_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evil_laugh.mp3")
+    if add_laugh and os.path.exists(laugh_path):
+        with open(output_path, "ab") as main_audio, open(laugh_path, "rb") as laugh_audio:
+            main_audio.write(laugh_audio.read())
 
 @app.route("/")
 def home():
